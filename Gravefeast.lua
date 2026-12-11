@@ -1,12 +1,14 @@
--- Gravefeast v1.03
+-- Gravefeast v1.04
 -- Tracks corpses eaten with the Forsaken racial Cannibalize.
 -- Players are tallied by name and race, NPCs by creature type and by name.
+-- Every meal also goes into a full history with the victim's level and yours at the time.
 
 local ADDON_NAME = ...
 local CANNIBALIZE_ID = 20577
 local CORPSE_MEMORY_SECONDS = 60   -- how long a corpse you looked at stays a candidate
 local SEEN_LIMIT = 500             -- corpse GUIDs remembered so one body counts once
-local RECENT_LIMIT = 25
+local RECENT_LIMIT = 25            -- meals shown by /gf recent
+local HISTORY_PAGE = 50            -- meals per page on the History tab
 
 local PREFIX = "|cff8fbc5bGravefeast|r: "
 local function say(msg) DEFAULT_CHAT_FRAME:AddMessage(PREFIX .. msg) end
@@ -52,9 +54,35 @@ local function newCharTable()
     playersEaten = 0, npcsEaten = 0, unknownEaten = 0,
     races = {}, types = {}, names = {},
     victims = {},            -- player name -> {race, class, level, faction, count, last, zone}
-    recent = {}, seen = {}, seenOrder = {},
+    history = {},            -- every meal, oldest first, never trimmed (see recordMeal)
+    seen = {}, seenOrder = {},
     announce = true, showFrame = false, askNotes = true,
   }
+end
+
+-- 1.03 and earlier kept only the last 25 meals in char.recent, newest first.
+-- Move them into the history, oldest first. Levels were not stored then, so
+-- these entries keep their old label and are marked as migrated.
+local function migrateRecent(c)
+  if type(c.recent) ~= "table" then c.recent = nil return end
+  local old = {}
+  for i = #c.recent, 1, -1 do
+    local r = c.recent[i]
+    if type(r) == "table" then
+      local kind = "npc"
+      if r.victim then kind = "player"
+      elseif r.label == "an unidentified corpse" then kind = "unknown" end
+      local name = r.victim or (kind == "npc" and r.label and r.label:match("^(.-) %(")) or nil
+      old[#old + 1] = {
+        when = r.when, zone = r.zone, kind = kind, name = name,
+        label = r.label, note = r.note, migrated = true,
+      }
+    end
+  end
+  -- Anything already in the history is newer than the old recent list.
+  for _, m in ipairs(c.history) do old[#old + 1] = m end
+  c.history = old
+  c.recent = nil
 end
 
 local function initDB()
@@ -68,6 +96,7 @@ local function initDB()
   for k, v in pairs(newCharTable()) do
     if char[k] == nil then char[k] = v end
   end
+  if char.recent then migrateRecent(char) end
   local realm = GetRealmName and GetRealmName() or ""
   char.name = UnitName("player") .. ((realm ~= "" and ("-" .. realm)) or "")
 end
@@ -95,15 +124,21 @@ local function snapshot(unit)
   name, realm = safe(name), safe(realm)
   if name and realm and realm ~= "" then name = name .. "-" .. realm end
   local info = { name = name or "Unknown", guid = safe(UnitGUID(unit)), seenAt = GetTime() }
+  -- Level as the corpse shows it now. -1 means the game hides it (skull level).
+  info.level = safe(UnitLevel(unit))
   if safe(UnitIsPlayer(unit)) then
     info.kind = "player"
     info.species = safe(UnitRace(unit)) or "Unknown race"
     info.class = safe(UnitClass(unit))
-    info.level = safe(UnitLevel(unit))
     info.faction = safe(UnitFactionGroup(unit))
+    if GetGuildInfo then info.guild = safe((GetGuildInfo(unit))) end
   else
     info.kind = "npc"
     info.species = safe(UnitCreatureType(unit)) or "Unknown type"
+    if UnitClassification then
+      local cl = safe(UnitClassification(unit))
+      if cl and cl ~= "normal" and cl ~= "trivial" and cl ~= "minus" then info.classif = cl end
+    end
   end
   return info
 end
@@ -131,6 +166,35 @@ local refreshUI -- forward declaration
 local pendingToast -- name of the last new meal, shown when the channel ends
 
 local function zoneText() return (GetRealZoneText and GetRealZoneText()) or "" end
+local function subzoneText() return (GetSubZoneText and GetSubZoneText()) or "" end
+
+local function levelText(l)
+  if l == nil then return nil end
+  if l == -1 then return "??" end
+  return tostring(l)
+end
+
+local CLASSIF = { elite = "elite", rare = "rare", rareelite = "rare elite", worldboss = "boss" }
+
+-- One line describing a meal, built from what was stored for it.
+local function mealLabel(m)
+  if m.migrated then return m.label or "?" end
+  if m.kind == "unknown" then return "an unidentified corpse" end
+  local lv = levelText(m.level)
+  if m.kind == "player" then
+    local parts = { m.race or "?" }
+    if m.class then parts[1] = parts[1] .. " " .. m.class end
+    if lv then parts[#parts + 1] = "lvl " .. lv end
+    if m.faction then parts[#parts + 1] = m.faction end
+    return (m.name or "Unknown") .. " (" .. table.concat(parts, ", ") .. ", player)"
+  end
+  local parts = { m.ctype or "?" }
+  if lv then parts[#parts + 1] = "lvl " .. lv end
+  if m.classif then parts[#parts + 1] = CLASSIF[m.classif] or m.classif end
+  return (m.name or "Unknown") .. " (" .. table.concat(parts, ", ") .. ")"
+end
+
+local function lastMeal() return char.history[#char.history] end
 
 local function recordMeal()
   char.bites = char.bites + 1
@@ -142,11 +206,15 @@ local function recordMeal()
   end
 
   char.eaten = char.eaten + 1
-  local now = date("%Y-%m-%d %H:%M")
-  local label
+  local ts = time()
+  local now = date("%Y-%m-%d %H:%M:%S", ts)
+  local meal = {
+    ts = ts, when = now, zone = zoneText(), subzone = subzoneText(),
+    myLevel = safe(UnitLevel("player")),
+  }
   if not c then
     char.unknownEaten = char.unknownEaten + 1
-    label = "an unidentified corpse"
+    meal.kind = "unknown"
   elseif c.kind == "player" then
     char.playersEaten = char.playersEaten + 1
     bump(char.races, c.species)
@@ -154,36 +222,36 @@ local function recordMeal()
     local v = char.victims[c.name] or { count = 0 }
     v.race, v.class, v.level, v.faction = c.species, c.class or v.class, c.level or v.level, c.faction or v.faction
     v.count = v.count + 1
-    v.last, v.zone = now, zoneText()
+    v.last, v.zone = now:sub(1, 16), meal.zone
     char.victims[c.name] = v
-    label = c.name .. " (" .. c.species .. (c.class and (" " .. c.class) or "") .. ", player)"
+    meal.kind, meal.name, meal.race, meal.class = "player", c.name, c.species, c.class
+    meal.level, meal.faction, meal.guild = c.level, c.faction, c.guild
   else
     char.npcsEaten = char.npcsEaten + 1
     bump(char.types, c.species)
     bump(char.names, c.name)
     remember(c.guid)
-    label = c.name .. " (" .. c.species .. ")"
+    meal.kind, meal.name, meal.ctype = "npc", c.name, c.species
+    meal.level, meal.classif = c.level, c.classif
   end
 
-  table.insert(char.recent, 1, {
-    label = label, when = now, zone = zoneText(),
-    victim = (c and c.kind == "player") and c.name or nil,
-  })
-  while #char.recent > RECENT_LIMIT do table.remove(char.recent) end
+  table.insert(char.history, meal)
 
-  if char.announce then say("Nom. " .. label .. ". Corpses eaten: " .. char.eaten) end
+  if char.announce then say("Nom. " .. mealLabel(meal) .. ". Corpses eaten: " .. char.eaten) end
   pendingToast = c and c.name or "that corpse"
   if refreshUI then refreshUI() end
 end
 
 local function addNote(text)
   text = strtrim(text or "")
-  local meal = char.recent[1]
+  local meal = lastMeal()
   if not meal then say("Eat something first, then write the note.") return end
   if text == "" then say("Usage: /gf note it tasted like regret") return end
   meal.note = text
-  if meal.victim and char.victims[meal.victim] then char.victims[meal.victim].note = text end
-  say("Tasting note saved for " .. meal.label .. ".")
+  if meal.kind == "player" and meal.name and char.victims[meal.name] then
+    char.victims[meal.name].note = text
+  end
+  say("Tasting note saved for " .. mealLabel(meal) .. ".")
   if refreshUI then refreshUI() end
 end
 
@@ -247,15 +315,76 @@ local function npcLines(c)
   return lines
 end
 
-local function recentLines(c)
-  local lines = { GOLD .. "Last " .. RECENT_LIMIT .. " meals|r", " " }
-  if #c.recent == 0 then lines[#lines + 1] = GREY .. "Nothing yet.|r" end
-  for _, r in ipairs(c.recent) do
-    lines[#lines + 1] = WHITE .. r.label .. "|r"
-    lines[#lines + 1] = string.format("   %s%s  %s|r", GREY, r.when, r.zone or "")
-    if r.note then lines[#lines + 1] = "   |cffc79c6eTasted: " .. r.note .. "|r" end
+-- Meals matching an optional date prefix ("2026-12-11" or "2026-12"), newest first.
+local function filteredMeals(c, datePrefix)
+  local list = {}
+  for i = #c.history, 1, -1 do
+    local m = c.history[i]
+    if not datePrefix or (m.when and m.when:sub(1, #datePrefix) == datePrefix) then
+      list[#list + 1] = m
+    end
   end
+  return list
+end
+
+local function mealLines(lines, m)
+  lines[#lines + 1] = WHITE .. mealLabel(m) .. "|r"
+  local place = m.zone or ""
+  if m.subzone and m.subzone ~= "" and m.subzone ~= place then place = place .. ", " .. m.subzone end
+  local extra = {}
+  if m.myLevel then extra[#extra + 1] = "you were " .. levelText(m.myLevel) end
+  if m.guild then extra[#extra + 1] = "<" .. m.guild .. ">" end
+  lines[#lines + 1] = string.format("   %s%s  %s%s|r", GREY, m.when or "?", place,
+    #extra > 0 and ("  " .. table.concat(extra, "  ")) or "")
+  if m.note then lines[#lines + 1] = "   |cffc79c6eTasted: " .. m.note .. "|r" end
+end
+
+local function pageCount(n) return math.max(1, math.ceil(n / HISTORY_PAGE)) end
+
+local function historyLines(c, page, datePrefix)
+  local list = filteredMeals(c, datePrefix)
+  local pages = pageCount(#list)
+  page = math.min(math.max(page or 1, 1), pages)
+  local first = (page - 1) * HISTORY_PAGE + 1
+  local last = math.min(first + HISTORY_PAGE - 1, #list)
+  local title = "Meal history" .. (datePrefix and (" for " .. datePrefix) or "")
+  local lines = { string.format("%s%s|r  %s(%d meals, page %d of %d)|r", GOLD, title, GREY, #list, page, pages), " " }
+  if #list == 0 then lines[#lines + 1] = GREY .. "Nothing yet.|r" end
+  for i = first, last do mealLines(lines, list[i]) end
+  return lines, page, pages
+end
+
+local function recentLines(c)
+  local list = filteredMeals(c)
+  local lines = { GOLD .. "Last " .. math.min(RECENT_LIMIT, #list) .. " of " .. #list .. " meals|r", " " }
+  if #list == 0 then lines[#lines + 1] = GREY .. "Nothing yet.|r" end
+  for i = 1, math.min(RECENT_LIMIT, #list) do mealLines(lines, list[i]) end
   return lines
+end
+
+-- CSV for spreadsheets and PvP event scoring, oldest first.
+local function csvField(v)
+  if v == nil then return "" end
+  v = tostring(v)
+  if v:find('[",\n]') then v = '"' .. v:gsub('"', '""') .. '"' end
+  return v
+end
+
+local function historyCSV(c, datePrefix)
+  local out = { "date,time,kind,name,race_or_type,class,level,faction,guild,npc_rank,your_level,zone,subzone,note" }
+  local list = filteredMeals(c, datePrefix)
+  for i = #list, 1, -1 do
+    local m = list[i]
+    local d, t = (m.when or ""):match("^(%S+)%s+(%S+)$")
+    local row = {
+      d or m.when, t, m.kind, m.name, m.race or m.ctype, m.class,
+      levelText(m.level), m.faction, m.guild, m.classif and (CLASSIF[m.classif] or m.classif),
+      levelText(m.myLevel), m.zone, m.subzone, m.note,
+    }
+    for j = 1, 14 do row[j] = csvField(row[j]) end
+    out[#out + 1] = table.concat(row, ",")
+  end
+  return table.concat(out, "\n"), #list
 end
 
 local function combined()
@@ -280,17 +409,70 @@ end
 -- Main window
 ---------------------------------------------------------------------------
 local win, currentTab
+local historyPage, historyPages = 1, 1
+local HISTORY_TAB = 4
 local TABS = {
   { "Summary", function() return summaryLines(char) end },
   { "Players", function() return playerLines(char) end },
   { "NPCs", function() return npcLines(char) end },
-  { "Recent", function() return recentLines(char) end },
+  { "History", function()
+      local lines
+      lines, historyPage, historyPages = historyLines(char, historyPage)
+      return lines
+    end },
   { "All chars", combined },
 }
 
+---------------------------------------------------------------------------
+-- Export window: CSV you can copy out with Ctrl+A, Ctrl+C
+---------------------------------------------------------------------------
+local exportWin
+local function showExport(datePrefix)
+  if not exportWin then
+    exportWin = CreateFrame("Frame", "GravefeastExport", UIParent, "BasicFrameTemplateWithInset")
+    exportWin:SetSize(520, 360)
+    exportWin:SetPoint("CENTER", 0, 40)
+    exportWin:SetFrameStrata("DIALOG")
+    exportWin:SetMovable(true)
+    exportWin:EnableMouse(true)
+    exportWin:RegisterForDrag("LeftButton")
+    exportWin:SetScript("OnDragStart", exportWin.StartMoving)
+    exportWin:SetScript("OnDragStop", exportWin.StopMovingOrSizing)
+    exportWin:SetClampedToScreen(true)
+    tinsert(UISpecialFrames, "GravefeastExport")
+    exportWin.title = exportWin:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    exportWin.title:SetPoint("TOP", 0, -5)
+    local hint = exportWin:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    hint:SetPoint("TOPLEFT", 14, -30)
+    hint:SetText("Click the text, press Ctrl+A then Ctrl+C, and paste it into a spreadsheet.")
+    local scroll = CreateFrame("ScrollFrame", nil, exportWin, "UIPanelScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", 12, -48)
+    scroll:SetPoint("BOTTOMRIGHT", -30, 12)
+    local box = CreateFrame("EditBox", nil, scroll)
+    box:SetMultiLine(true)
+    box:SetAutoFocus(false)
+    box:SetMaxLetters(0)
+    box:SetFontObject(ChatFontNormal)
+    box:SetWidth(470)
+    box:SetScript("OnEscapePressed", function(self) self:ClearFocus(); exportWin:Hide() end)
+    -- Read-only: put the CSV back if someone types into it.
+    box:SetScript("OnTextChanged", function(self, userInput)
+      if userInput and exportWin.csv then self:SetText(exportWin.csv) end
+    end)
+    scroll:SetScrollChild(box)
+    exportWin.box = box
+  end
+  local csv, n = historyCSV(char, datePrefix)
+  exportWin.csv = csv
+  exportWin.title:SetText("Gravefeast export: " .. n .. " meals" .. (datePrefix and (" on " .. datePrefix) or ""))
+  exportWin.box:SetText(csv)
+  exportWin.box:SetCursorPosition(0)
+  exportWin:Show()
+end
+
 local function buildWindow()
   win = CreateFrame("Frame", "GravefeastWindow", UIParent, "BasicFrameTemplateWithInset")
-  win:SetSize(380, 470)
+  win:SetSize(380, 494)
   win:SetPoint("CENTER")
   win:SetMovable(true)
   win:EnableMouse(true)
@@ -312,13 +494,36 @@ local function buildWindow()
     b:SetSize(70, 22)
     b:SetPoint("TOPLEFT", x, -30)
     b:SetText(tab[1])
-    b:SetScript("OnClick", function() currentTab = i; refreshUI() end)
+    b:SetScript("OnClick", function()
+      if i == HISTORY_TAB and currentTab ~= HISTORY_TAB then historyPage = 1 end
+      currentTab = i
+      refreshUI()
+    end)
     win.tabs[i] = b
     x = x + 72
   end
 
+  -- Page controls for the History tab, hidden on the other tabs.
+  local pager = CreateFrame("Frame", nil, win)
+  pager:SetSize(356, 22)
+  pager:SetPoint("TOPLEFT", 12, -56)
+  local function pageButton(text, x, onClick)
+    local b = CreateFrame("Button", nil, pager, "UIPanelButtonTemplate")
+    b:SetSize(text == "Export" and 70 or 54, 20)
+    b:SetPoint("LEFT", x, 0)
+    b:SetText(text)
+    b:SetScript("OnClick", onClick)
+    return b
+  end
+  pager.newer = pageButton("Newer", 0, function() historyPage = historyPage - 1; refreshUI() end)
+  pager.older = pageButton("Older", 58, function() historyPage = historyPage + 1; refreshUI() end)
+  pager.export = pageButton("Export", 280, function() showExport() end)
+  pager.label = pager:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  pager.label:SetPoint("LEFT", 120, 0)
+  win.pager = pager
+
   local scroll = CreateFrame("ScrollFrame", nil, win, "UIPanelScrollFrameTemplate")
-  scroll:SetPoint("TOPLEFT", 12, -60)
+  scroll:SetPoint("TOPLEFT", 12, -82)
   scroll:SetPoint("BOTTOMRIGHT", -30, 72)
   local child = CreateFrame("Frame", nil, scroll)
   child:SetSize(330, 10)
@@ -431,6 +636,14 @@ refreshUI = function()
     end
     win.text:SetText(table.concat(TABS[currentTab][2](), "\n"))
     win.child:SetHeight(win.text:GetStringHeight() + 10)
+    local onHistory = currentTab == HISTORY_TAB
+    win.pager:SetShown(onHistory)
+    if onHistory then
+      win.pager.label:SetText(string.format("Page %d of %d", historyPage, historyPages))
+      win.pager.newer:SetEnabled(historyPage > 1)
+      win.pager.older:SetEnabled(historyPage < historyPages)
+      win.scroll:SetVerticalScroll(0)
+    end
     win.announce:SetChecked(char.announce)
     win.counterBox:SetChecked(char.showFrame)
     win.askBox:SetChecked(char.askNotes)
@@ -518,6 +731,26 @@ SlashCmdList.GRAVEFEAST = function(msg)
   local noteText = msg:match("^[Nn][Oo][Tt][Ee]%s+(.+)$")
   if noteText then addNote(noteText) return end
   msg = strlower(msg)
+  local exportArg = msg:match("^export%s*(.*)$")
+  local historyArg = msg:match("^history%s*(.*)$")
+  if exportArg then
+    if exportArg ~= "" and not exportArg:match("^%d%d%d%d%-%d%d") then
+      say("Usage: /gf export, or /gf export 2026-12-11 for one day")
+      return
+    end
+    showExport(exportArg ~= "" and exportArg or nil)
+    return
+  elseif historyArg then
+    if historyArg == "" or not historyArg:match("^%d%d%d%d%-%d%d") then
+      say("Usage: /gf history 2026-12-11 (prints that day's meals to chat)")
+      return
+    end
+    local list = filteredMeals(char, historyArg)
+    local lines = { GOLD .. "Meals on " .. historyArg .. ": " .. #list .. "|r" }
+    for i = #list, 1, -1 do mealLines(lines, list[i]) end
+    toChat(lines)
+    return
+  end
   if msg == "" then
     refreshUI()
     win:SetShown(not win:IsShown())
@@ -541,16 +774,16 @@ SlashCmdList.GRAVEFEAST = function(msg)
     refreshUI()
     say("Chat announcements " .. (char.announce and "on." or "off."))
   elseif msg == "reset confirm" then
-    local name, announce, showFrame = char.name, char.announce, char.showFrame
+    local name, announce, showFrame, askNotes = char.name, char.announce, char.showFrame, char.askNotes
     wipe(char)
     for k, v in pairs(newCharTable()) do char[k] = v end
-    char.name, char.announce, char.showFrame = name, announce, showFrame
+    char.name, char.announce, char.showFrame, char.askNotes = name, announce, showFrame, askNotes
     refreshUI()
     say("Ledger wiped for this character.")
   elseif msg == "reset" then
     say("This wipes this character's ledger. Type /gf reset confirm to do it.")
   else
-    say("/gf (window), /gf note <text>, /gf ask, /gf chat, /gf players, /gf all, /gf recent, /gf show, /gf quiet, /gf reset")
+    say("/gf (window), /gf note <text>, /gf ask, /gf chat, /gf players, /gf all, /gf recent, /gf history <date>, /gf export [date], /gf show, /gf quiet, /gf reset")
   end
 end
 
