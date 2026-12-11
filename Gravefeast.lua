@@ -1,4 +1,4 @@
--- Gravefeast v1.02
+-- Gravefeast v1.03
 -- Tracks corpses eaten with the Forsaken racial Cannibalize.
 -- Players are tallied by name and race, NPCs by creature type and by name.
 
@@ -53,7 +53,7 @@ local function newCharTable()
     races = {}, types = {}, names = {},
     victims = {},            -- player name -> {race, class, level, faction, count, last, zone}
     recent = {}, seen = {}, seenOrder = {},
-    announce = true, showFrame = false,
+    announce = true, showFrame = false, askNotes = true,
   }
 end
 
@@ -128,6 +128,7 @@ end
 -- Recording a meal
 ---------------------------------------------------------------------------
 local refreshUI -- forward declaration
+local pendingToast -- name of the last new meal, shown when the channel ends
 
 local function zoneText() return (GetRealZoneText and GetRealZoneText()) or "" end
 
@@ -171,6 +172,7 @@ local function recordMeal()
   while #char.recent > RECENT_LIMIT do table.remove(char.recent) end
 
   if char.announce then say("Nom. " .. label .. ". Corpses eaten: " .. char.eaten) end
+  pendingToast = c and c.name or "that corpse"
   if refreshUI then refreshUI() end
 end
 
@@ -355,17 +357,27 @@ local function buildWindow()
   announce.label = announce:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   announce.label:SetPoint("LEFT", announce, "RIGHT", 2, 0)
   announce.label:SetText("Chat messages")
+  announce:SetPoint("BOTTOMLEFT", 10, 8)
   announce:SetScript("OnClick", function(self) char.announce = self:GetChecked() and true or false end)
   win.announce = announce
 
   local counterBox = CreateFrame("CheckButton", nil, win, "UICheckButtonTemplate")
-  counterBox:SetPoint("BOTTOMLEFT", 140, 8)
+  counterBox:SetPoint("BOTTOMLEFT", 125, 8)
   counterBox:SetSize(24, 24)
   counterBox.label = counterBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   counterBox.label:SetPoint("LEFT", counterBox, "RIGHT", 2, 0)
-  counterBox.label:SetText("On-screen counter")
+  counterBox.label:SetText("Counter")
   counterBox:SetScript("OnClick", function(self) char.showFrame = self:GetChecked() and true or false; refreshUI() end)
   win.counterBox = counterBox
+
+  local askBox = CreateFrame("CheckButton", nil, win, "UICheckButtonTemplate")
+  askBox:SetPoint("BOTTOMLEFT", 270, 8)
+  askBox:SetSize(24, 24)
+  askBox.label = askBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  askBox.label:SetPoint("LEFT", askBox, "RIGHT", 2, 0)
+  askBox.label:SetText("Ask after meals")
+  askBox:SetScript("OnClick", function(self) char.askNotes = self:GetChecked() and true or false end)
+  win.askBox = askBox
 
   currentTab = 1
 end
@@ -421,7 +433,77 @@ refreshUI = function()
     win.child:SetHeight(win.text:GetStringHeight() + 10)
     win.announce:SetChecked(char.announce)
     win.counterBox:SetChecked(char.showFrame)
+    win.askBox:SetChecked(char.askNotes)
   end
+end
+
+---------------------------------------------------------------------------
+-- Tasting note prompt: appears after a meal, never grabs the keyboard
+-- until you click into it, and fades on its own if you ignore it.
+---------------------------------------------------------------------------
+local toast, toastToken = nil, 0
+local TOAST_SECONDS = 25
+
+local function buildToast()
+  toast = CreateFrame("Frame", "GravefeastToast", UIParent, "BackdropTemplate")
+  toast:SetSize(300, 64)
+  toast:SetPoint("TOP", UIParent, "TOP", 0, -160)
+  toast:SetBackdrop({
+    bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+    edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+    tile = true, tileSize = 16, edgeSize = 12,
+    insets = { left = 3, right = 3, top = 3, bottom = 3 },
+  })
+  toast:SetBackdropColor(0, 0, 0, 0.8)
+  toast:SetMovable(true)
+  toast:EnableMouse(true)
+  toast:RegisterForDrag("LeftButton")
+  toast:SetScript("OnDragStart", toast.StartMoving)
+  toast:SetScript("OnDragStop", toast.StopMovingOrSizing)
+  toast:SetClampedToScreen(true)
+  toast:Hide()
+
+  toast.title = toast:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  toast.title:SetPoint("TOPLEFT", 10, -9)
+  toast.title:SetPoint("RIGHT", -28, 0)
+  toast.title:SetJustifyH("LEFT")
+
+  local close = CreateFrame("Button", nil, toast, "UIPanelCloseButton")
+  close:SetPoint("TOPRIGHT", 2, 2)
+  close:SetScript("OnClick", function() toast.box:ClearFocus(); toast:Hide() end)
+
+  local box = CreateFrame("EditBox", nil, toast, "InputBoxTemplate")
+  box:SetSize(270, 20)
+  box:SetPoint("BOTTOMLEFT", 16, 10)
+  box:SetAutoFocus(false)
+  box:SetMaxLetters(120)
+  box.hint = box:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  box.hint:SetPoint("LEFT", 2, 0)
+  box.hint:SetText("Click to write a note, Enter to save")
+  box:SetScript("OnEditFocusGained", function(self) self.hint:Hide(); toastToken = toastToken + 1 end)
+  box:SetScript("OnEditFocusLost", function(self) if self:GetText() == "" then self.hint:Show() end end)
+  box:SetScript("OnEnterPressed", function(self)
+    local text = self:GetText()
+    self:SetText("")
+    self:ClearFocus()
+    toast:Hide()
+    if strtrim(text) ~= "" then addNote(text) end
+  end)
+  box:SetScript("OnEscapePressed", function(self) self:SetText(""); self:ClearFocus(); toast:Hide() end)
+  toast.box = box
+end
+
+local function showToast(name)
+  if not toast or not char.askNotes then return end
+  toast.title:SetText("How did " .. name .. " taste?")
+  toast.box:SetText("")
+  toast.box.hint:Show()
+  toast:Show()
+  toastToken = toastToken + 1
+  local myToken = toastToken
+  C_Timer.After(TOAST_SECONDS, function()
+    if toastToken == myToken and not toast.box:HasFocus() then toast:Hide() end
+  end)
 end
 
 ---------------------------------------------------------------------------
@@ -450,6 +532,10 @@ SlashCmdList.GRAVEFEAST = function(msg)
   elseif msg == "show" then
     char.showFrame = not char.showFrame
     refreshUI()
+  elseif msg == "ask" then
+    char.askNotes = not char.askNotes
+    refreshUI()
+    say("Tasting note prompt " .. (char.askNotes and "on." or "off."))
   elseif msg == "quiet" then
     char.announce = not char.announce
     refreshUI()
@@ -464,7 +550,7 @@ SlashCmdList.GRAVEFEAST = function(msg)
   elseif msg == "reset" then
     say("This wipes this character's ledger. Type /gf reset confirm to do it.")
   else
-    say("/gf (window), /gf note <text>, /gf chat, /gf players, /gf all, /gf recent, /gf show, /gf quiet, /gf reset")
+    say("/gf (window), /gf note <text>, /gf ask, /gf chat, /gf players, /gf all, /gf recent, /gf show, /gf quiet, /gf reset")
   end
 end
 
@@ -478,11 +564,13 @@ ev:SetScript("OnEvent", function(self, event, ...)
     initDB()
     buildWindow()
     buildCounter()
+    buildToast()
     refreshUI()
     self:RegisterEvent("PLAYER_TARGET_CHANGED")
     self:RegisterEvent("UPDATE_MOUSEOVER_UNIT")
     self:RegisterUnitEvent("UNIT_HEALTH", "target")
     self:RegisterUnitEvent("UNIT_SPELLCAST_CHANNEL_START", "player")
+    self:RegisterUnitEvent("UNIT_SPELLCAST_CHANNEL_STOP", "player")
     local _, englishRace = UnitRace("player")
     if englishRace ~= "Scourge" then
       say("Loaded, though only Forsaken can Cannibalize. This character will not log meals.")
@@ -496,6 +584,13 @@ ev:SetScript("OnEvent", function(self, event, ...)
     if isCannibalize(spellID) then
       local ok, err = pcall(recordMeal)
       if not ok then say("Could not log that meal: " .. tostring(err)) end
+    end
+  elseif event == "UNIT_SPELLCAST_CHANNEL_STOP" then
+    local _, _, spellID = ...
+    if pendingToast and isCannibalize(spellID) then
+      local name = pendingToast
+      pendingToast = nil
+      showToast(name)
     end
   end
 end)

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.03 - 2026-12-10
+
+- After each meal, a small prompt asks how it tasted, so you can write a note without opening the ledger.
+- The prompt never takes over your keyboard. Click into it to type, press Enter to save, or ignore it and it fades after 25 seconds.
+- Turn it off with the "Ask after meals" checkbox or `/gf ask`.
+
 ## 1.02 - 2026-12-10
 
 First public release.

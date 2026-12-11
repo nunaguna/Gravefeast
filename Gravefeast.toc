@@ -2,7 +2,7 @@
 ## Title: Gravefeast
 ## Notes: Counts every corpse your Forsaken eats with Cannibalize, by race (players) and creature type and name (NPCs).
 ## Author: nunaguna
-## Version: 1.02
+## Version: 1.03
 ## SavedVariables: GravefeastDB
 
 Gravefeast.lua

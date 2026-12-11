@@ -11,7 +11,7 @@ Each time you use Cannibalize, Gravefeast writes the corpse into your ledger. Pl
 - **NPCs tab:** NPCs by creature type, plus your most eaten NPCs by name
 - **Recent tab:** your last 25 meals with time, zone and notes
 - **All chars tab:** totals across all your Forsaken characters
-- **Tasting notes:** write down how the last meal tasted, from the window or from chat
+- **Tasting notes:** after each meal a small prompt asks how it tasted. Click it to type, or ignore it and it fades. You can also add notes from the window or from chat
 - **One body, one count:** going back to the same corpse counts as a second bite, not a new kill
 - **On-screen counter:** small and draggable. Hover it for a breakdown, right-click it to open the ledger
 
@@ -32,6 +32,7 @@ Each time you use Cannibalize, Gravefeast writes the corpse into your ledger. Pl
 | `/gf players` | Print the players you have eaten to chat |
 | `/gf recent` | Print your recent meals to chat |
 | `/gf all` | Print totals across all characters |
+| `/gf ask` | Turn the after-meal tasting prompt on or off |
 | `/gf show` | Turn the on-screen counter on or off |
 | `/gf quiet` | Turn the "Nom." chat messages on or off |
 | `/gf reset` | Wipe this character's ledger, after you confirm |
