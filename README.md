@@ -2,14 +2,15 @@
 
 A WoW Forever addon for Forsaken players who like to keep track of what they eat.
 
-Each time you use Cannibalize, Gravefeast writes the corpse into your ledger. Players go in by name, race and class. NPCs go in by creature type and name. You also get a list of your most eaten NPCs, a log of recent meals, and a spot to write down how each one tasted.
+Each time you use Cannibalize, Gravefeast writes the corpse into your ledger. Players go in by name, race and class. NPCs go in by creature type and name. You also get a list of your most eaten NPCs, a full history of every meal with the victim's level and yours at the time, and a spot to write down how each one tasted.
 
 ## Features
 
 - **Corpse counter:** total corpses eaten, split into players, NPCs and unidentified
 - **Players tab:** every player you have eaten, with race, class, level, faction, times eaten, last date and zone, and your tasting note
 - **NPCs tab:** NPCs by creature type, plus your most eaten NPCs by name
-- **Recent tab:** your last 25 meals with time, zone and notes
+- **History tab:** every meal you have ever logged, 50 to a page, with date and time, zone, the victim's level, guild (players) and rank (NPCs), your own level, and notes
+- **Export:** copy your history as CSV for a spreadsheet, all of it or one day at a time, for PvP events and bragging rights
 - **All chars tab:** totals across all your Forsaken characters
 - **Tasting notes:** after each meal a small prompt asks how it tasted. Click it to type, or ignore it and it fades. You can also add notes from the window or from chat
 - **One body, one count:** going back to the same corpse counts as a second bite, not a new kill
@@ -30,7 +31,9 @@ Each time you use Cannibalize, Gravefeast writes the corpse into your ledger. Pl
 | `/gf note <text>` | Add a tasting note to your last meal |
 | `/gf chat` | Print your summary to chat |
 | `/gf players` | Print the players you have eaten to chat |
-| `/gf recent` | Print your recent meals to chat |
+| `/gf recent` | Print your last 25 meals to chat |
+| `/gf history <date>` | Print one day's meals to chat, for example `/gf history 2026-12-11` |
+| `/gf export [date]` | Open your history as CSV to copy out. Add a date for one day only |
 | `/gf all` | Print totals across all characters |
 | `/gf ask` | Turn the after-meal tasting prompt on or off |
 | `/gf show` | Turn the on-screen counter on or off |
@@ -67,6 +70,9 @@ Your data is saved in `WTF\Account\<account>\SavedVariables\Gravefeast.lua`.
 
 - Right after a fight, the game can hide some unit details from addons. When that happens, a player's name or race may be logged as "Unknown."
 - NPCs do not have a race the game exposes, so they are logged by creature type (Humanoid or Undead) and by name.
+- A level shows as "??" when the game hides it, as it does for skull-level targets.
+- Meals logged before 1.04 have no levels, since earlier versions did not save them. Only the last 25 of those meals were kept, so older ones cannot be brought back.
+- The history has no cap. Thousands of meals are fine. Your SavedVariables file grows by about 400 bytes a meal, so 10,000 meals is about 4 MB.
 
 ## Credits
 

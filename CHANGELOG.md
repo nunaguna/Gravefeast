@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.04 - 2026-12-11
+
+- Full meal history. Every meal is kept, with no cap. The old Recent tab is now the History tab, 50 meals a page, newest first.
+- Each meal now records the victim's level at the time you ate them, for players and NPCs, plus your own level.
+- Player meals also record the victim's guild. NPC meals note elite, rare and boss corpses.
+- Times now include seconds, and the subzone is saved with the zone.
+- New `/gf export` opens your history as CSV to copy into a spreadsheet. `/gf export 2026-12-11` limits it to one day, handy for scoring a PvP event.
+- New `/gf history 2026-12-11` prints one day's meals to chat.
+- Your last 25 meals from 1.03 move into the history automatically. They keep their time, zone and note, but have no levels, since 1.03 did not save them.
+- `/gf reset confirm` now keeps your "Ask after meals" setting.
+
 ## 1.03 - 2026-12-10
 
 - After each meal, a small prompt asks how it tasted, so you can write a note without opening the ledger.
